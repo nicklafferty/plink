@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.7 - 2026-12-18
+
+- Finder now sends a whole selection to Plink in one launch. Plink converts two photos at a time and releases image memory after each conversion.
+- Drop more photos into the menu bar app while it works. Plink queues them and reports the combined results.
+- Plink checks the actual image format and rejects images over 64 megapixels before decoding.
+- Concurrent conversions now save complete JPGs under unique names without replacing existing files.
+
 ## v1.0.6 - 2026-11-17
 
 - Finder Quick Actions and the Finder service now convert files without opening the Plink popover or taking focus.

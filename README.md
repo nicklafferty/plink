@@ -69,6 +69,10 @@ Click the droplet in the menu bar, then drop `.heic` or `.heif` files onto the p
 
 You can also right-click HEIC files in Finder and choose **Quick Actions → Convert HEIC to JPG**. Conversion runs without opening the Plink popover or taking focus. Launching an updated Plink also repairs Quick Actions installed by older versions. The converted JPG is saved in the same Finder folder as the original when that folder is writable; otherwise it falls back to your Desktop.
 
+Finder sends all selected HEIC and HEIF files to one process. Each batch converts up to two photos at a time. You can drop more photos into the menu bar app while it works. Plink queues them and shows a combined result when it finishes.
+
+Plink checks the image format before decoding and accepts photos up to 64 megapixels. If the JPG name is taken, Plink saves a numbered copy without overwriting the existing file.
+
 Plink checks for new GitHub releases quietly in the background once a day. If an update is available, the menu bar droplet gets a small dot; click Plink and use the update button, or right-click the droplet and choose **Download Plink**. You can also check manually from the update button any time.
 
 ## Changelog

@@ -22,168 +22,6 @@ enum PlinkMain {
 private var retainedAppDelegate: AppDelegate?
 #endif
 
-enum CommandLineRunner {
-    static func run(arguments: [String]) -> Int {
-        guard arguments.count == 3 else {
-            fputs("Usage: Plink --convert /path/to/file.heic\n", stderr)
-            return 64
-        }
-
-        let inputURL = URL(fileURLWithPath: arguments[2])
-        let result = HEICConverter().convertFile(inputURL)
-
-        guard let outputURL = result.outputURL else {
-            fputs((result.message ?? "Conversion failed") + "\n", stderr)
-            return 1
-        }
-
-        print(outputURL.path)
-        return 0
-    }
-}
-
-struct UpdateInfo {
-    let version: String
-    let releaseURL: URL
-    let downloadURL: URL?
-}
-
-enum UpdateCheckResult {
-    case skipped
-    case available(UpdateInfo)
-    case upToDate(currentVersion: String)
-    case failure(String)
-}
-
-final class UpdateChecker {
-    static let latestReleasePageURL = URL(string: "https://github.com/nicklafferty/plink/releases/latest")!
-
-    private let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/nicklafferty/plink/releases/latest")!
-    private let lastAutomaticCheckKey = "PlinkLastAutomaticUpdateCheck"
-    private let automaticInterval: TimeInterval = 24 * 60 * 60
-
-    var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    }
-
-    func check(manual: Bool, completion: @escaping (UpdateCheckResult) -> Void) {
-        if !manual, !shouldRunAutomaticCheck() {
-            completion(.skipped)
-            return
-        }
-
-        var request = URLRequest(url: latestReleaseAPIURL)
-        request.setValue("Plink", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = 12
-
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
-
-            if !manual {
-                UserDefaults.standard.set(Date(), forKey: self.lastAutomaticCheckKey)
-            }
-
-            if let error {
-                completion(.failure("Could not reach GitHub: \(error.localizedDescription)"))
-                return
-            }
-
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                completion(.failure("GitHub returned HTTP \(http.statusCode)."))
-                return
-            }
-
-            guard let data else {
-                completion(.failure("GitHub returned an empty response."))
-                return
-            }
-
-            do {
-                let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-                let latestVersion = Self.displayVersion(fromTag: release.tagName)
-                guard let releaseURL = URL(string: release.htmlURL) else {
-                    completion(.failure("The latest release URL was invalid."))
-                    return
-                }
-
-                let downloadURL = release.assets
-                    .first(where: { $0.name == "Plink.zip" })
-                    .flatMap { URL(string: $0.browserDownloadURL) }
-                let info = UpdateInfo(
-                    version: latestVersion,
-                    releaseURL: releaseURL,
-                    downloadURL: downloadURL
-                )
-
-                if Self.isVersion(latestVersion, newerThan: self.currentVersion) {
-                    completion(.available(info))
-                } else {
-                    completion(.upToDate(currentVersion: self.currentVersion))
-                }
-            } catch {
-                completion(.failure("Could not read the latest release info."))
-            }
-        }.resume()
-    }
-
-    private func shouldRunAutomaticCheck() -> Bool {
-        guard let lastCheck = UserDefaults.standard.object(forKey: lastAutomaticCheckKey) as? Date else {
-            return true
-        }
-        return Date().timeIntervalSince(lastCheck) >= automaticInterval
-    }
-
-    private static func displayVersion(fromTag tag: String) -> String {
-        tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-    }
-
-    private static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
-        let left = numericVersionParts(lhs)
-        let right = numericVersionParts(rhs)
-        let count = max(left.count, right.count)
-
-        for index in 0..<count {
-            let l = index < left.count ? left[index] : 0
-            let r = index < right.count ? right[index] : 0
-            if l != r { return l > r }
-        }
-
-        return false
-    }
-
-    private static func numericVersionParts(_ version: String) -> [Int] {
-        displayVersion(fromTag: version)
-            .split(separator: ".")
-            .map { part in
-                let digits = part.prefix { $0.isNumber }
-                return Int(digits) ?? 0
-            }
-    }
-
-    private struct GitHubRelease: Decodable {
-        let tagName: String
-        let htmlURL: String
-        let assets: [Asset]
-
-        enum CodingKeys: String, CodingKey {
-            case tagName = "tag_name"
-            case htmlURL = "html_url"
-            case assets
-        }
-    }
-
-    private struct Asset: Decodable {
-        let name: String
-        let browserDownloadURL: String
-
-        enum CodingKeys: String, CodingKey {
-            case name
-            case browserDownloadURL = "browser_download_url"
-        }
-    }
-}
-
 enum QuickActionMigration {
     // Older installers reopened the app after their command-line conversion.
     static func repair(at url: URL) throws {
@@ -201,6 +39,26 @@ enum QuickActionMigration {
             let legacyLine = "open -a \"/Applications/Plink.app\" >/dev/null 2>&1 || true"
             let repaired = script.components(separatedBy: "\n")
                 .filter { $0 != legacyLine }.joined(separator: "\n")
+                .replacingOccurrences(of: #"""
+            for file in "$@"; do
+              lower="$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')"
+              case "$lower" in
+                *.heic|*.heif)
+                  "$converter" --convert "$file" >/dev/null
+                  ;;
+              esac
+            done
+            """#, with: #"""
+            photos=()
+            for item in "$@"; do
+              case "${item:l}" in
+                *.heic|*.heif) photos+=("$item") ;;
+              esac
+            done
+            if (( ${#photos[@]} )); then
+              "$converter" --convert "${photos[@]}" >/dev/null
+            fi
+            """#)
             guard repaired != script else { continue }
             parameters["COMMAND_STRING"] = repaired
             action["ActionParameters"] = parameters
@@ -708,6 +566,8 @@ final class DropViewController: NSViewController {
     private let converter = HEICConverter()
     private var lastOutputs: [URL] = []
     private var isConverting = false
+    private var accumulated: [ConversionResult] = []
+    private var pending: [URL] = []
 
     override func loadView() {
         // NSPopover sizes itself to the content view's Auto Layout fitting size and
@@ -797,13 +657,11 @@ final class DropViewController: NSViewController {
     }
 
     func convert(_ urls: [URL]) {
-        guard !isConverting else {
-            dropView.showMessage(title: "Still converting", detail: "Drop the next batch when this one finishes.")
+        let files = urls.filter(HEICConverter.isSupportedFile)
+        if isConverting {
+            pending.append(contentsOf: files)
             return
         }
-
-        let files = urls.filter(HEICConverter.isSupportedFile)
-
         guard !files.isEmpty else {
             dropView.showMessage(title: "Not a HEIC file", detail: "Only .heic and .heif files can be converted.")
             return
@@ -826,6 +684,15 @@ final class DropViewController: NSViewController {
 
     private func finish(_ results: [ConversionResult]) {
         isConverting = false
+        accumulated.append(contentsOf: results)
+        if !pending.isEmpty {
+            let next = pending
+            pending.removeAll()
+            convert(next)
+            return
+        }
+        let results = accumulated
+        accumulated.removeAll()
 
         let successes = results.compactMap(\.outputURL)
         let failures = results.filter { $0.outputURL == nil }
@@ -1474,334 +1341,4 @@ final class TextLinkButton: NSButton {
     }
 
     @objc private func fire() { if isEnabled { onClick?() } }
-}
-
-/// An optional custom folder for converted JPGs. Without one, each JPG is saved
-/// beside its source file. The preference is shared with the `--convert` CLI and
-/// Finder Quick Action.
-enum DestinationSelection {
-    case nextToOriginals
-    case custom(URL)
-    case unavailableCustom(URL)
-}
-
-struct DestinationEnvironment {
-    let fileManager: FileManager
-    let desktop: URL
-    let temporaryDirectory: URL
-    let libraryDirectory: URL
-
-    static var live: DestinationEnvironment {
-        let fileManager = FileManager.default
-        let home = fileManager.homeDirectoryForCurrentUser
-        return DestinationEnvironment(
-            fileManager: fileManager,
-            desktop: fileManager.urls(for: .desktopDirectory, in: .userDomainMask).first ?? home,
-            temporaryDirectory: fileManager.temporaryDirectory,
-            libraryDirectory: home.appendingPathComponent("Library", isDirectory: true)
-        )
-    }
-}
-
-enum Destination {
-    private static let defaultsKey = "PlinkDestinationPath"
-
-    static var desktop: URL {
-        DestinationEnvironment.live.desktop
-    }
-
-    static var selection: DestinationSelection {
-        guard let path = UserDefaults.standard.string(forKey: defaultsKey), !path.isEmpty else {
-            return .nextToOriginals
-        }
-
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-            return .custom(url)
-        }
-        return .unavailableCustom(url)
-    }
-
-    /// The chosen custom folder, if it still exists.
-    static var customFolder: URL? {
-        if case .custom(let url) = selection {
-            return url
-        }
-        return nil
-    }
-
-    /// Used as the starting location when the user chooses a custom destination.
-    static var folder: URL {
-        customFolder ?? desktop
-    }
-
-    static func set(_ url: URL) {
-        UserDefaults.standard.set(url.path, forKey: defaultsKey)
-    }
-
-    static func isDesktop(_ url: URL, environment: DestinationEnvironment = .live) -> Bool {
-        url.standardizedFileURL == environment.desktop.standardizedFileURL
-    }
-
-    /// Footer phrasing for the default behavior or a custom destination.
-    static var savesToText: String {
-        switch selection {
-        case .nextToOriginals:
-            return "Saves next to originals"
-        case .custom(let url):
-            return isDesktop(url) ? "Saves to your Desktop" : "Saves to \(url.lastPathComponent)"
-        case .unavailableCustom:
-            return "Destination unavailable"
-        }
-    }
-
-    static func outputURL(
-        for inputURL: URL,
-        selection: DestinationSelection,
-        environment: DestinationEnvironment = .live
-    ) throws -> URL {
-        let folder: URL
-
-        switch selection {
-        case .nextToOriginals:
-            let sourceFolder = inputURL.deletingLastPathComponent().standardizedFileURL
-            folder = isUserVisibleDefaultFolder(sourceFolder, environment: environment)
-                ? sourceFolder
-                : environment.desktop
-        case .custom(let url):
-            folder = url
-        case .unavailableCustom(let url):
-            throw ConversionError.destinationUnavailable(url.lastPathComponent)
-        }
-
-        let baseName = inputURL.deletingPathExtension().lastPathComponent
-        var candidate = folder.appendingPathComponent("\(baseName).jpg")
-        var suffix = 2
-
-        while environment.fileManager.fileExists(atPath: candidate.path) {
-            candidate = folder.appendingPathComponent("\(baseName)-\(suffix).jpg")
-            suffix += 1
-        }
-
-        return candidate
-    }
-
-    static func savedDetail(
-        for results: [ConversionResult],
-        environment: DestinationEnvironment = .live
-    ) -> String {
-        let successful = results.compactMap { result -> (input: URL, output: URL)? in
-            guard let output = result.outputURL else { return nil }
-            return (result.inputURL, output)
-        }
-
-        let allBesideOriginals = successful.allSatisfy { pair in
-            pair.input.deletingLastPathComponent().standardizedFileURL
-                == pair.output.deletingLastPathComponent().standardizedFileURL
-        }
-
-        if allBesideOriginals {
-            return successful.count == 1 ? "Next to the original" : "Next to each original"
-        }
-
-        let outputFolders = Set(successful.map { $0.output.deletingLastPathComponent().standardizedFileURL })
-        if outputFolders.count == 1, let folder = outputFolders.first {
-            return isDesktop(folder, environment: environment)
-                ? "On your Desktop"
-                : "In \(folder.lastPathComponent)"
-        }
-
-        return "Saved in \(outputFolders.count) folders"
-    }
-
-    private static func isUserVisibleDefaultFolder(
-        _ folder: URL,
-        environment: DestinationEnvironment
-    ) -> Bool {
-        let standardized = folder.standardizedFileURL
-        let hiddenRoots = [
-            environment.temporaryDirectory.standardizedFileURL,
-            environment.libraryDirectory.standardizedFileURL,
-            URL(fileURLWithPath: "/tmp", isDirectory: true).standardizedFileURL,
-            URL(fileURLWithPath: "/private/tmp", isDirectory: true).standardizedFileURL,
-            URL(fileURLWithPath: "/var/tmp", isDirectory: true).standardizedFileURL,
-            URL(fileURLWithPath: "/private/var/folders", isDirectory: true).standardizedFileURL
-        ]
-
-        guard !hiddenRoots.contains(where: { standardized == $0 || standardized.path.hasPrefix($0.path + "/") }) else {
-            return false
-        }
-
-        guard !standardized.pathComponents.contains(where: { component in
-            component.hasPrefix(".") && component != "." && component != ".."
-        }) else {
-            return false
-        }
-
-        return true
-    }
-}
-
-struct ConversionResult {
-    let inputURL: URL
-    let outputURL: URL?
-    let message: String?
-}
-
-final class HEICConverter {
-    private let quality: CGFloat = 0.92
-
-    static func isSupportedFile(_ url: URL) -> Bool {
-        ["heic", "heif"].contains(url.pathExtension.lowercased())
-    }
-
-    func convert(
-        _ urls: [URL],
-        progress: @escaping (_ completed: Int, _ total: Int, _ currentFile: String?) -> Void,
-        completion: @escaping ([ConversionResult]) -> Void
-    ) {
-        let destination = Destination.selection
-        DispatchQueue.global(qos: .userInitiated).async {
-            var results: [ConversionResult] = []
-
-            for (index, url) in urls.enumerated() {
-                let result = self.convertFile(
-                    url,
-                    destination: destination,
-                    environment: .live
-                )
-                results.append(result)
-                progress(index + 1, urls.count, url.lastPathComponent)
-            }
-
-            completion(results)
-        }
-    }
-
-    func convertFile(_ inputURL: URL) -> ConversionResult {
-        convertFile(inputURL, destination: Destination.selection, environment: .live)
-    }
-
-    func convertFile(
-        _ inputURL: URL,
-        destination: DestinationSelection,
-        environment: DestinationEnvironment
-    ) -> ConversionResult {
-        do {
-            let outputURL = try writeJPEG(
-                from: inputURL,
-                destination: destination,
-                environment: environment
-            )
-            return ConversionResult(inputURL: inputURL, outputURL: outputURL, message: nil)
-        } catch {
-            return ConversionResult(inputURL: inputURL, outputURL: nil, message: error.localizedDescription)
-        }
-    }
-
-    private func writeJPEG(
-        from inputURL: URL,
-        destination: DestinationSelection,
-        environment: DestinationEnvironment
-    ) throws -> URL {
-        let outputURL = try Destination.outputURL(
-            for: inputURL,
-            selection: destination,
-            environment: environment
-        )
-
-        do {
-            try writeJPEG(from: inputURL, to: outputURL)
-            return outputURL
-        } catch let error as ConversionError {
-            guard case .nextToOriginals = destination,
-                  error.isDestinationWriteFailure,
-                  outputURL.deletingLastPathComponent().standardizedFileURL
-                    != environment.desktop.standardizedFileURL else {
-                throw error
-            }
-
-            let fallbackURL = try Destination.outputURL(
-                for: inputURL,
-                selection: .custom(environment.desktop),
-                environment: environment
-            )
-            try writeJPEG(from: inputURL, to: fallbackURL)
-            return fallbackURL
-        }
-    }
-
-    private func writeJPEG(from inputURL: URL, to outputURL: URL) throws {
-        guard Self.isSupportedFile(inputURL) else {
-            throw ConversionError.unsupported(inputURL.lastPathComponent)
-        }
-
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(inputURL as CFURL, sourceOptions) else {
-            throw ConversionError.cannotRead(inputURL.lastPathComponent)
-        }
-
-        guard let destination = CGImageDestinationCreateWithURL(
-            outputURL as CFURL,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw ConversionError.cannotCreate(outputURL.lastPathComponent)
-        }
-
-        let imageOptions = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, imageOptions) else {
-            throw ConversionError.cannotRead(inputURL.lastPathComponent)
-        }
-
-        let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
-        var properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality
-        ]
-
-        if let orientation = sourceProperties[kCGImagePropertyOrientation] {
-            properties[kCGImagePropertyOrientation] = orientation
-        }
-
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-
-        guard CGImageDestinationFinalize(destination) else {
-            throw ConversionError.cannotWrite(outputURL.lastPathComponent)
-        }
-    }
-
-}
-
-enum ConversionError: LocalizedError {
-    case unsupported(String)
-    case cannotRead(String)
-    case cannotCreate(String)
-    case cannotWrite(String)
-    case destinationUnavailable(String)
-
-    var isDestinationWriteFailure: Bool {
-        switch self {
-        case .cannotCreate, .cannotWrite:
-            return true
-        case .unsupported, .cannotRead, .destinationUnavailable:
-            return false
-        }
-    }
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupported(let file):
-            return "\(file) is not a HEIC or HEIF file."
-        case .cannotRead(let file):
-            return "Could not read \(file)."
-        case .cannotCreate(let file):
-            return "Could not create \(file)."
-        case .cannotWrite(let file):
-            return "Could not write \(file)."
-        case .destinationUnavailable(let folder):
-            return "\(folder) is unavailable. Choose a different destination."
-        }
-    }
 }

@@ -21,7 +21,7 @@ swiftc -Osize \
   -framework AppKit \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
-  "$ROOT_DIR/Sources/HEICDrop/main.swift" \
+  "$ROOT_DIR/Sources/HEICDrop"/*.swift \
   -o "$MACOS_DIR/$BINARY_NAME"
 
 cp "$ROOT_DIR/App/Info.plist" "$CONTENTS_DIR/Info.plist"

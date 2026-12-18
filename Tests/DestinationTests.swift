@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 @main
 enum DestinationTests {
@@ -150,6 +152,31 @@ enum DestinationTests {
         let appIcon = URL(fileURLWithPath: fileManager.currentDirectoryPath)
             .appendingPathComponent("App/AppIcon.png")
         try Data(contentsOf: appIcon).write(to: readOnlyInput)
+        let converter = HEICConverter()
+        let fake = converter.convertFile(readOnlyInput, destination: .custom(custom), environment: environment)
+        try expect(fake.outputURL == nil, "reject PNG disguised as HEIC")
+        try expect(HEICConverter.validDimensions(width: 8000, height: 8000), "accept 64 MP")
+        try expect(!HEICConverter.validDimensions(width: 8001, height: 8000), "reject over 64 MP")
+        try expect(!HEICConverter.validDimensions(width: Int.max, height: 2), "reject oversized input")
+        try expect(!HEICConverter.validDimensions(width: 1, height: 0), "reject empty input")
+        try fileManager.removeItem(at: readOnlyInput)
+        let source = CGImageSourceCreateWithURL(appIcon as CFURL, nil)!
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        let heic = CGImageDestinationCreateWithURL(readOnlyInput as CFURL, UTType.heic.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(heic, image, nil)
+        try expect(CGImageDestinationFinalize(heic), "encode real HEIC")
+        let sentinel = custom.appendingPathComponent("locked.jpg")
+        try Data("existing".utf8).write(to: sentinel)
+        let batch = converter.batch(Array(repeating: readOnlyInput, count: 6), destination: .custom(custom))
+        let outputs = Set(batch.compactMap(\.outputURL))
+        try expect(outputs.count == 6, "concurrent inputs must have unique outputs")
+        let original = try Data(contentsOf: sentinel)
+        try expect(original == Data("existing".utf8), "preserve existing JPG")
+        for url in outputs {
+            let jpg = CGImageSourceCreateWithURL(url as CFURL, nil)!
+            try expect(CGImageSourceGetType(jpg) as String? == UTType.jpeg.identifier, "JPEG output")
+            try expect(CGImageSourceCreateImageAtIndex(jpg, 0, nil) != nil, "decodable output")
+        }
         try fileManager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnly.path)
         defer { try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnly.path) }
 
@@ -166,7 +193,14 @@ enum DestinationTests {
         let workflowURL = root.appendingPathComponent("document.wflow")
         let originalScript = """
         converter="/Applications/Plink.app/Contents/MacOS/Plink"
-        "$converter" --convert "$1" >/dev/null
+        for file in "$@"; do
+          lower="$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')"
+          case "$lower" in
+            *.heic|*.heif)
+              "$converter" --convert "$file" >/dev/null
+              ;;
+          esac
+        done
         open -a "/Applications/Plink.app" >/dev/null 2>&1 || true
         """
         let workflow: [String: Any] = [
@@ -183,7 +217,8 @@ enum DestinationTests {
         let parameters = action["ActionParameters"] as! [String: Any]
         let script = parameters["COMMAND_STRING"] as! String
         try expect(!script.contains("open -a"), "migration should remove the explicit reopen")
-        try expect(script.contains("--convert"), "migration must preserve conversion")
+        try expect(script.contains(#""$converter" --convert "${photos[@]}" >/dev/null"#), "migration must pass all files")
+        try expect(!script.contains("for file"), "migration must remove the per-file loop")
         try expect((repaired["workflowMetaData"] as? [String: Bool])?["preserved"] == true,
                    "migration must preserve workflow metadata")
         try QuickActionMigration.repair(at: workflowURL)

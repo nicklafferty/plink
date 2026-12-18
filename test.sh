@@ -14,7 +14,7 @@ swiftc \
   -framework AppKit \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
-  "$ROOT/Sources/HEICDrop/main.swift" \
+  "$ROOT/Sources/HEICDrop"/*.swift \
   "$ROOT/Tests/DestinationTests.swift" \
   -o "$TEST_BUILD/DestinationTests"
 

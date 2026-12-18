@@ -88,14 +88,15 @@ cat > "$WORKFLOW_DIR/Contents/Resources/document.wflow" <<'WORKFLOW'
 					<string><![CDATA[
 converter="/Applications/Plink.app/Contents/MacOS/Plink"
 
-for file in "$@"; do
-  lower="$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')"
-  case "$lower" in
-    *.heic|*.heif)
-      "$converter" --convert "$file" >/dev/null
-      ;;
+photos=()
+for item in "$@"; do
+  case "${item:l}" in
+    *.heic|*.heif) photos+=("$item") ;;
   esac
 done
+if (( ${#photos[@]} )); then
+  "$converter" --convert "${photos[@]}" >/dev/null
+fi
 
 ]]></string>
 					<key>inputMethod</key>

@@ -50,6 +50,7 @@ Before tagging:
 5. Run local validation:
 
 ```sh
+./test.sh
 ./build.sh
 ```
 
@@ -61,7 +62,7 @@ git push origin main
 git push origin vX.Y.Z
 ```
 
-The workflow runs automatically and publishes the notarized `Plink.zip`.
+The workflow runs the real HEIC conversion tests before importing the signing certificate. It then builds, signs, notarizes, staples and publishes `Plink.zip`. Keep third-party actions pinned to full commit hashes when updating the workflow.
 
 When using Codex for release work, invoke `$plink-release` so README,
 CHANGELOG, `App/Info.plist`, validation, commit, tag, push, and release
